@@ -211,7 +211,11 @@ mod tests {
         let serial = area
             .atomic_u32(pi_off)
             .load(std::sync::atomic::Ordering::Relaxed);
-        assert_ne!(serial & (1 << 16), 0, "kLongFlag must be set on a long prop");
+        assert_ne!(
+            serial & (1 << 16),
+            0,
+            "kLongFlag must be set on a long prop"
+        );
         let length_byte = ((serial >> 24) & 0xFF) as usize;
         assert!(
             length_byte < crate::info::PROP_VALUE_MAX,
@@ -468,6 +472,37 @@ mod tests {
     }
 
     #[test]
+    fn prune_survives_self_referencing_cycle() {
+        let mock = MockArea::new();
+        let area = mock.open();
+
+        area.set("a.b.c", "val").unwrap();
+
+        let (_, leaf_node_off) = crate::trie::find(&area, "a.b.c").unwrap();
+        let relative_self = (leaf_node_off - area.data_offset()) as u32;
+        area.atomic_u32(leaf_node_off + 16)
+            .store(relative_self, std::sync::atomic::Ordering::Release);
+
+        let deleted = area.delete("a.b.c").unwrap();
+        assert!(deleted);
+    }
+
+    #[test]
+    fn inspect_trie_survives_self_referencing_cycle() {
+        let mock = MockArea::new();
+        let area = mock.open();
+
+        area.set("a.b.c", "val").unwrap();
+
+        let (_, leaf_node_off) = crate::trie::find(&area, "a.b.c").unwrap();
+        let relative_self = (leaf_node_off - area.data_offset()) as u32;
+        area.atomic_u32(leaf_node_off + 16)
+            .store(relative_self, std::sync::atomic::Ordering::Release);
+
+        let _ = area.inspect_trie();
+    }
+
+    #[test]
     fn prune_preserves_siblings() {
         let mock = MockArea::new();
         let area = mock.open();
@@ -504,6 +539,21 @@ mod tests {
         assert_eq!(area.get("a.b").unwrap(), "1");
         assert_eq!(area.get("e.f").unwrap(), "3");
         assert!(area.get("c.d").is_none());
+    }
+
+    #[test]
+    fn compact_survives_self_referencing_cycle() {
+        let mock = MockArea::new();
+        let area = mock.open();
+
+        area.set("a.b.c", "val").unwrap();
+
+        let (_, leaf_node_off) = crate::trie::find(&area, "a.b.c").unwrap();
+        let relative_self = (leaf_node_off - area.data_offset()) as u32;
+        area.atomic_u32(leaf_node_off + 16)
+            .store(relative_self, std::sync::atomic::Ordering::Release);
+
+        let _ = area.compact();
     }
 
     #[test]
