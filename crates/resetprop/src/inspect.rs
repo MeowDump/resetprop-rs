@@ -71,52 +71,58 @@ impl PropArea {
 }
 
 fn walk_bst(area: &PropArea, offset: usize, prefix: &str, out: &mut Vec<TrieNodeEntry>) {
-    let node = match TrieNode::from_offset(area, offset) {
-        Ok(n) => n,
-        Err(_) => return,
-    };
+    let mut stack = vec![(offset, prefix.to_string())];
+    let mut visited = std::collections::HashSet::new();
 
-    let left = node.left().load(Ordering::Acquire);
-    if left != 0 {
-        walk_bst(area, area.data_offset() + left as usize, prefix, out);
-    }
+    while let Some((offset, prefix)) = stack.pop() {
+        if !visited.insert(offset) {
+            continue;
+        }
+        let node = match TrieNode::from_offset(area, offset) {
+            Ok(n) => n,
+            Err(_) => continue,
+        };
 
-    let seg_bytes = node.name_bytes();
-    let seg = String::from_utf8_lossy(seg_bytes).into_owned();
-    let path = if prefix.is_empty() {
-        seg.clone()
-    } else {
-        format!("{prefix}.{seg}")
-    };
+        let seg_bytes = node.name_bytes();
+        let seg = String::from_utf8_lossy(seg_bytes).into_owned();
+        let path = if prefix.is_empty() {
+            seg.clone()
+        } else {
+            format!("{prefix}.{seg}")
+        };
 
-    let prop_off = node.prop_offset().load(Ordering::Acquire);
-    let has_children = node.children().load(Ordering::Acquire) != 0;
+        let prop_off = node.prop_offset().load(Ordering::Acquire);
+        let has_children = node.children().load(Ordering::Acquire) != 0;
 
-    let prop_info_name = if prop_off != 0 {
-        PropInfo::at(area, area.data_offset() + prop_off as usize)
-            .ok()
-            .map(|pi| pi.read_name())
-    } else {
-        None
-    };
+        let prop_info_name = if prop_off != 0 {
+            PropInfo::at(area, area.data_offset() + prop_off as usize)
+                .ok()
+                .map(|pi| pi.read_name())
+        } else {
+            None
+        };
 
-    out.push(TrieNodeEntry {
-        path: path.clone(),
-        offset,
-        prop_offset: prop_off,
-        has_children,
-        name_segment: seg,
-        prop_info_name,
-    });
+        out.push(TrieNodeEntry {
+            path: path.clone(),
+            offset,
+            prop_offset: prop_off,
+            has_children,
+            name_segment: seg,
+            prop_info_name,
+        });
 
-    let children = node.children().load(Ordering::Acquire);
-    if children != 0 {
-        walk_bst(area, area.data_offset() + children as usize, &path, out);
-    }
-
-    let right = node.right().load(Ordering::Acquire);
-    if right != 0 {
-        walk_bst(area, area.data_offset() + right as usize, prefix, out);
+        let left = node.left().load(Ordering::Acquire);
+        if left != 0 {
+            stack.push((area.data_offset() + left as usize, prefix.clone()));
+        }
+        let right = node.right().load(Ordering::Acquire);
+        if right != 0 {
+            stack.push((area.data_offset() + right as usize, prefix));
+        }
+        let children = node.children().load(Ordering::Acquire);
+        if children != 0 {
+            stack.push((area.data_offset() + children as usize, path));
+        }
     }
 }
 
