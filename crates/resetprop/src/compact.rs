@@ -83,80 +83,71 @@ pub(crate) fn compact(area: &PropArea) -> Result<bool> {
 
 fn collect(
     area: &PropArea,
-    node_abs: usize,
+    root_abs: usize,
     allocs: &mut Vec<LiveAlloc>,
     trie_offsets: &mut Vec<usize>,
     long_props: &mut Vec<(usize, usize)>,
 ) -> Result<()> {
-    let node = TrieNode::from_offset(area, node_abs)?;
-    let namelen = node.namelen() as usize;
-    let node_size = if namelen == 0 {
-        TRIE_HEADER_SIZE
-    } else {
-        (TRIE_HEADER_SIZE + namelen + 1 + 3) & !3
-    };
+    let mut stack = vec![root_abs];
+    let mut visited = std::collections::HashSet::new();
 
-    allocs.push(LiveAlloc {
-        offset: node_abs,
-        size: node_size,
-    });
-    trie_offsets.push(node_abs);
-
-    let prop_rel = node.prop_offset().load(AO::Acquire);
-    if prop_rel != 0 {
-        let pi_abs = area.data_offset() + prop_rel as usize;
-        let name_len = strlen_at(area, pi_abs + PROP_INFO_FIXED);
-        let pi_total = (PROP_INFO_FIXED + name_len + 1 + 3) & !3;
-        allocs.push(LiveAlloc {
-            offset: pi_abs,
-            size: pi_total,
-        });
-
-        let serial = area.read_u32(pi_abs);
-        if serial & LONG_FLAG != 0 {
-            let rel = area.read_u32(pi_abs + 4 + LONG_PROP_ERROR_SIZE) as usize;
-            let long_abs = pi_abs + rel;
-            let val_len = strlen_at(area, long_abs);
-            let aligned = (val_len + 1 + 3) & !3;
-            allocs.push(LiveAlloc {
-                offset: long_abs,
-                size: aligned,
-            });
-            long_props.push((pi_abs, long_abs));
+    while let Some(node_abs) = stack.pop() {
+        if !visited.insert(node_abs) {
+            continue;
         }
-    }
 
-    let left_rel = node.left().load(AO::Acquire);
-    if left_rel != 0 {
-        collect(
-            area,
-            area.data_offset() + left_rel as usize,
-            allocs,
-            trie_offsets,
-            long_props,
-        )?;
-    }
+        let node = TrieNode::from_offset(area, node_abs)?;
+        let namelen = node.namelen() as usize;
+        let node_size = if namelen == 0 {
+            TRIE_HEADER_SIZE
+        } else {
+            (TRIE_HEADER_SIZE + namelen + 1 + 3) & !3
+        };
 
-    let children_rel = node.children().load(AO::Acquire);
-    if children_rel != 0 {
-        collect(
-            area,
-            area.data_offset() + children_rel as usize,
-            allocs,
-            trie_offsets,
-            long_props,
-        )?;
-    }
+        allocs.push(LiveAlloc {
+            offset: node_abs,
+            size: node_size,
+        });
+        trie_offsets.push(node_abs);
 
-    let right_rel = node.right().load(AO::Acquire);
-    if right_rel != 0 {
-        collect(
-            area,
-            area.data_offset() + right_rel as usize,
-            allocs,
-            trie_offsets,
-            long_props,
-        )?;
+        let prop_rel = node.prop_offset().load(AO::Acquire);
+        if prop_rel != 0 {
+            let pi_abs = area.data_offset() + prop_rel as usize;
+            let name_len = strlen_at(area, pi_abs + PROP_INFO_FIXED);
+            let pi_total = (PROP_INFO_FIXED + name_len + 1 + 3) & !3;
+            allocs.push(LiveAlloc {
+                offset: pi_abs,
+                size: pi_total,
+            });
+
+            let serial = area.read_u32(pi_abs);
+            if serial & LONG_FLAG != 0 {
+                let rel = area.read_u32(pi_abs + 4 + LONG_PROP_ERROR_SIZE) as usize;
+                let long_abs = pi_abs + rel;
+                let val_len = strlen_at(area, long_abs);
+                let aligned = (val_len + 1 + 3) & !3;
+                allocs.push(LiveAlloc {
+                    offset: long_abs,
+                    size: aligned,
+                });
+                long_props.push((pi_abs, long_abs));
+            }
+        }
+
+        let left_rel = node.left().load(AO::Acquire);
+        if left_rel != 0 {
+            stack.push(area.data_offset() + left_rel as usize);
+        }
+
+        let children_rel = node.children().load(AO::Acquire);
+        if children_rel != 0 {
+            stack.push(area.data_offset() + children_rel as usize);
+        }
+
+        let right_rel = node.right().load(AO::Acquire);
+        if right_rel != 0 {
+            stack.push(area.data_offset() + right_rel as usize);
+        }
     }
 
     Ok(())
