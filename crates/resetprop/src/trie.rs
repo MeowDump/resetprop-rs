@@ -286,56 +286,92 @@ pub(crate) fn find_path(area: &PropArea, name: &str) -> Result<Vec<usize>> {
 }
 
 pub(crate) fn prune(area: &PropArea) {
-    let _ = prune_subtree(area, area.data_offset());
-}
-
-fn prune_subtree(area: &PropArea, abs_offset: usize) -> bool {
-    let node = match TrieNode::from_offset(area, abs_offset) {
-        Ok(n) => n,
-        Err(_) => return false,
-    };
-
-    let mut is_leaf = true;
-
-    let children = node.children().load(AO::Acquire);
-    if children != 0 {
-        if prune_subtree(area, area.data_offset() + children as usize) {
-            node.children().store(0, AO::Release);
-        } else {
-            is_leaf = false;
-        }
+    enum Frame {
+        Enter(usize),
+        Exit(usize),
     }
 
-    let left = node.left().load(AO::Acquire);
-    if left != 0 {
-        if prune_subtree(area, area.data_offset() + left as usize) {
-            node.left().store(0, AO::Release);
-        } else {
-            is_leaf = false;
-        }
-    }
+    let mut stack = vec![Frame::Enter(area.data_offset())];
+    let mut visited: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut empty: std::collections::HashMap<usize, bool> = std::collections::HashMap::new();
 
-    let right = node.right().load(AO::Acquire);
-    if right != 0 {
-        if prune_subtree(area, area.data_offset() + right as usize) {
-            node.right().store(0, AO::Release);
-        } else {
-            is_leaf = false;
-        }
-    }
+    while let Some(frame) = stack.pop() {
+        match frame {
+            Frame::Enter(off) => {
+                if !visited.insert(off) {
+                    continue;
+                }
+                let node = match TrieNode::from_offset(area, off) {
+                    Ok(n) => n,
+                    Err(_) => {
+                        empty.insert(off, false);
+                        continue;
+                    }
+                };
 
-    if !is_leaf || node.prop_offset().load(AO::Acquire) != 0 {
-        return false;
-    }
+                stack.push(Frame::Exit(off));
+                let children = node.children().load(AO::Acquire);
+                if children != 0 {
+                    stack.push(Frame::Enter(area.data_offset() + children as usize));
+                }
+                let left = node.left().load(AO::Acquire);
+                if left != 0 {
+                    stack.push(Frame::Enter(area.data_offset() + left as usize));
+                }
+                let right = node.right().load(AO::Acquire);
+                if right != 0 {
+                    stack.push(Frame::Enter(area.data_offset() + right as usize));
+                }
+            }
+            Frame::Exit(off) => {
+                let node = match TrieNode::from_offset(area, off) {
+                    Ok(n) => n,
+                    Err(_) => continue,
+                };
 
-    let namelen = node.namelen() as usize;
-    unsafe {
-        if namelen > 0 {
-            std::ptr::write_bytes(node.name_ptr(), 0, namelen);
-        }
-        if let Some(ptr) = area.ptr_at(abs_offset) {
-            std::ptr::write_bytes(ptr, 0, TRIE_NODE_FIXED);
+                let mut is_leaf = true;
+                let children = node.children().load(AO::Acquire);
+                if children != 0 {
+                    let child_off = area.data_offset() + children as usize;
+                    if *empty.get(&child_off).unwrap_or(&false) {
+                        node.children().store(0, AO::Release);
+                    } else {
+                        is_leaf = false;
+                    }
+                }
+                let left = node.left().load(AO::Acquire);
+                if left != 0 {
+                    let left_off = area.data_offset() + left as usize;
+                    if *empty.get(&left_off).unwrap_or(&false) {
+                        node.left().store(0, AO::Release);
+                    } else {
+                        is_leaf = false;
+                    }
+                }
+                let right = node.right().load(AO::Acquire);
+                if right != 0 {
+                    let right_off = area.data_offset() + right as usize;
+                    if *empty.get(&right_off).unwrap_or(&false) {
+                        node.right().store(0, AO::Release);
+                    } else {
+                        is_leaf = false;
+                    }
+                }
+
+                let is_empty = is_leaf && node.prop_offset().load(AO::Acquire) == 0;
+                if is_empty {
+                    let namelen = node.namelen() as usize;
+                    unsafe {
+                        if namelen > 0 {
+                            std::ptr::write_bytes(node.name_ptr(), 0, namelen);
+                        }
+                        if let Some(ptr) = area.ptr_at(off) {
+                            std::ptr::write_bytes(ptr, 0, TRIE_NODE_FIXED);
+                        }
+                    }
+                }
+                empty.insert(off, is_empty);
+            }
         }
     }
-    true
 }
